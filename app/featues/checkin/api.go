@@ -78,12 +78,12 @@ func handleResolveQr(ctx *gin.Context, repository *domain.Repository) {
 		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
 		return
 	}
-	respondBranchInfo(ctx, repository, qrToken.ClientId, qrToken.BranchId, qrToken.TableNo)
+	respondBranchInfo(ctx, repository, qrToken.ClientId, alerting.NormalizeBranchId(qrToken.BranchId), qrToken.TableNo)
 }
 
 func handleResolveBranch(ctx *gin.Context, repository *domain.Repository) {
 	clientId := ctx.Query("clientId")
-	branchId := ctx.Query("branchId")
+	branchId := alerting.NormalizeBranchId(ctx.Query("branchId"))
 	if err := db.ValidateClientID(clientId); err != nil || branchId == "" {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.CK_BAD_REQUEST_001, "clientId and branchId are required")
 		return

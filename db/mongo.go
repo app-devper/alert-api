@@ -39,7 +39,9 @@ func NewManager(client *mongo.Client, dbPrefix string, seeder Seeder) *Manager {
 func ValidateClientID(clientID string) error { return tenant.ValidateClientID(clientID) }
 
 // DbNameFor is the tenant's database name.
-func DbNameFor(dbPrefix string, clientID string) string { return tenant.DatabaseName(dbPrefix, clientID) }
+func DbNameFor(dbPrefix string, clientID string) string {
+	return tenant.DatabaseName(dbPrefix, clientID)
+}
 
 func (m *Manager) ForClient(clientID string) (*mongo.Database, error) {
 	return m.tenants.For(clientID)

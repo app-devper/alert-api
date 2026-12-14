@@ -194,3 +194,13 @@ func TestApplyCreatesActivePermissionsOnce_SkipsOnesGrantedMeanwhile(t *testing.
 		t.Fatalf("second plan still lists %v", left)
 	}
 }
+
+// Activity written before Branch ids were trimmed may name "B1 "; a grant
+// must use the trimmed id or its Staff see none of the new Check-ins.
+func TestMergedGrantsTheTrimmedBranch(t *testing.T) {
+	g := merged(Grant{}, Tenant{Database: "alert_c01", ClientId: "c01"}, activity{User: "u1", Branch: " B1 ", At: time.Now()}, "checkin")
+
+	if g.BranchId != "B1" {
+		t.Fatalf("expected Branch %q, got %q", "B1", g.BranchId)
+	}
+}

@@ -101,3 +101,68 @@ func TestAuditAdminUsesTheStaffsClientBranchAndActor(t *testing.T) {
 		t.Fatalf("Audit entry not taken from the Staff: %+v", entry)
 	}
 }
+
+type qrStub struct {
+	repositories.IQrToken
+	created []entities.QrToken
+}
+
+func (s *qrStub) CreateQrToken(qr entities.QrToken) (entities.QrToken, error) {
+	s.created = append(s.created, qr)
+	return qr, nil
+}
+
+func TestCreateQrStoresTheTrimmedBranch(t *testing.T) {
+	qrs := &qrStub{}
+	repo := &domain.Repository{QrToken: qrs, AuditLog: &auditStub{}}
+	w := httptest.NewRecorder()
+
+	handleCreateQr(adminContext(w, `{"branchId":" B1 ","tableNo":"3"}`), repo)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(qrs.created) != 1 || qrs.created[0].BranchId != "B1" {
+		t.Fatalf("expected one QR at Branch %q, got %+v", "B1", qrs.created)
+	}
+}
+
+func TestCreateQrRejectsAWhitespaceBranch(t *testing.T) {
+	qrs := &qrStub{}
+	w := httptest.NewRecorder()
+
+	handleCreateQr(adminContext(w, `{"branchId":"   "}`), &domain.Repository{QrToken: qrs, AuditLog: &auditStub{}})
+
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "AD-400-002") {
+		t.Fatalf("expected 400 AD-400-002, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(qrs.created) != 0 {
+		t.Fatalf("no QR may be created for a blank Branch, got %+v", qrs.created)
+	}
+}
+
+type qrListStub struct {
+	repositories.IQrToken
+	filters []string
+}
+
+func (s *qrListStub) GetQrTokens(_ string, branchId string) ([]entities.QrToken, error) {
+	s.filters = append(s.filters, branchId)
+	return nil, nil
+}
+
+func TestListQrFiltersByTheTrimmedBranch(t *testing.T) {
+	cases := map[string]string{"%20B1%20": "B1", "%20%20": "", "": ""}
+	for query, want := range cases {
+		qrs := &qrListStub{}
+		w := httptest.NewRecorder()
+		ctx := adminContext(w, "")
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/admin/qr?branchId="+query, nil)
+
+		handleListQr(ctx, &domain.Repository{QrToken: qrs})
+
+		if w.Code != http.StatusOK || len(qrs.filters) != 1 || qrs.filters[0] != want {
+			t.Errorf("branchId=%q: expected 200 filtering by %q, got %d %q", query, want, w.Code, qrs.filters)
+		}
+	}
+}

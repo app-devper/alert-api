@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"alert/app/core/alerting"
 	"alert/app/data/entities"
 	"alert/db"
 
@@ -214,14 +215,15 @@ func merged(current Grant, tenant Tenant, a activity, source string) Grant {
 		LastSeen: current.LastSeen,
 		Source:   current.Source,
 	}
+	branch := alerting.NormalizeBranchId(a.Branch)
 	if a.At.After(current.LastSeen) {
 		next.LastSeen = a.At
-		if a.Branch != "" {
-			next.BranchId = a.Branch
+		if branch != "" {
+			next.BranchId = branch
 		}
 	}
 	if next.BranchId == "" {
-		next.BranchId = a.Branch
+		next.BranchId = branch
 	}
 	if !strings.Contains(current.Source, source) {
 		if current.Source == "" {

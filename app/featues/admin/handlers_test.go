@@ -140,3 +140,29 @@ func TestCreateQrRejectsAWhitespaceBranch(t *testing.T) {
 		t.Fatalf("no QR may be created for a blank Branch, got %+v", qrs.created)
 	}
 }
+
+type qrListStub struct {
+	repositories.IQrToken
+	filters []string
+}
+
+func (s *qrListStub) GetQrTokens(_ string, branchId string) ([]entities.QrToken, error) {
+	s.filters = append(s.filters, branchId)
+	return nil, nil
+}
+
+func TestListQrFiltersByTheTrimmedBranch(t *testing.T) {
+	cases := map[string]string{"%20B1%20": "B1", "%20%20": "", "": ""}
+	for query, want := range cases {
+		qrs := &qrListStub{}
+		w := httptest.NewRecorder()
+		ctx := adminContext(w, "")
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/admin/qr?branchId="+query, nil)
+
+		handleListQr(ctx, &domain.Repository{QrToken: qrs})
+
+		if w.Code != http.StatusOK || len(qrs.filters) != 1 || qrs.filters[0] != want {
+			t.Errorf("branchId=%q: expected 200 filtering by %q, got %d %q", query, want, w.Code, qrs.filters)
+		}
+	}
+}

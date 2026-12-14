@@ -106,7 +106,7 @@ func resolveCheckInTarget(ctx *gin.Context, repository *domain.Repository, req r
 		if tableNo == "" {
 			tableNo = qrToken.TableNo
 		}
-		return qrToken.ClientId, qrToken.BranchId, tableNo, true
+		return qrToken.ClientId, alerting.NormalizeBranchId(qrToken.BranchId), tableNo, true
 	}
 	branchId := alerting.NormalizeBranchId(req.BranchId)
 	if err := db.ValidateClientID(req.ClientId); err != nil || branchId == "" {

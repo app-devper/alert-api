@@ -63,3 +63,39 @@ func TestResolveBranchLooksUpTheTrimmedBranch(t *testing.T) {
 		t.Fatalf("expected the setting of Branch %q, asked for %q", "B1", settings.asked)
 	}
 }
+
+type legacyQrStub struct {
+	repositories.IQrToken
+}
+
+func (legacyQrStub) GetActiveByToken(clientId string, token string) (entities.QrToken, error) {
+	return entities.QrToken{ClientId: clientId, BranchId: "B1 ", Token: token, Active: true}, nil
+}
+
+// QRs printed before Branch ids were trimmed still carry the padded id; a new
+// Check-in through one must land on the Branch its Staff can see.
+func TestCheckInThroughALegacyQrUsesTheTrimmedBranch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	_, branchId, _, ok := resolveCheckInTarget(ctx, &domain.Repository{QrToken: legacyQrStub{}}, request.CreateCheckIn{QrToken: "c01.abc"})
+
+	if !ok || branchId != "B1" {
+		t.Fatalf("expected Branch %q, got %q (ok=%v)", "B1", branchId, ok)
+	}
+}
+
+func TestResolveLegacyQrLooksUpTheTrimmedBranch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/checkin/qr/c01.abc", nil)
+	ctx.Params = gin.Params{{Key: "token", Value: "c01.abc"}}
+	settings := &settingStub{}
+
+	handleResolveQr(ctx, &domain.Repository{QrToken: legacyQrStub{}, BranchSetting: settings})
+
+	if w.Code != http.StatusOK || len(settings.asked) != 1 || settings.asked[0] != "B1" {
+		t.Fatalf("expected 200 and the setting of Branch %q, got %d, asked for %q", "B1", w.Code, settings.asked)
+	}
+}

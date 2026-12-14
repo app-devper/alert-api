@@ -78,7 +78,7 @@ func handleResolveQr(ctx *gin.Context, repository *domain.Repository) {
 		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
 		return
 	}
-	respondBranchInfo(ctx, repository, qrToken.ClientId, qrToken.BranchId, qrToken.TableNo)
+	respondBranchInfo(ctx, repository, qrToken.ClientId, alerting.NormalizeBranchId(qrToken.BranchId), qrToken.TableNo)
 }
 
 func handleResolveBranch(ctx *gin.Context, repository *domain.Repository) {

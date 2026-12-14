@@ -78,12 +78,7 @@ func ApplyAdminAPI(route *gin.RouterGroup, repository *domain.Repository) {
 	})
 
 	r.GET("/qr", func(ctx *gin.Context) {
-		tokens, err := repository.QrToken.GetQrTokens(ctx.GetString("ClientId"), ctx.Query("branchId"))
-		if err != nil {
-			errcode.Abort(ctx, http.StatusInternalServerError, errcode.AD_INTERNAL_001, err.Error())
-			return
-		}
-		response.Ok(ctx, tokens)
+		handleListQr(ctx, repository)
 	})
 
 	r.POST("/qr", func(ctx *gin.Context) {

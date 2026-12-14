@@ -226,6 +226,16 @@ func handleUpsertPermission(ctx *gin.Context, repository *domain.Repository) {
 	response.Ok(ctx, gin.H{"updated": true})
 }
 
+// handleListQr lists the Client's QRs, at one Branch when branchId names one.
+func handleListQr(ctx *gin.Context, repository *domain.Repository) {
+	tokens, err := repository.QrToken.GetQrTokens(ctx.GetString("ClientId"), alerting.NormalizeBranchId(ctx.Query("branchId")))
+	if err != nil {
+		errcode.Abort(ctx, http.StatusInternalServerError, errcode.AD_INTERNAL_001, err.Error())
+		return
+	}
+	response.Ok(ctx, tokens)
+}
+
 func handleCreateQr(ctx *gin.Context, repository *domain.Repository) {
 	var req request.CreateQr
 	if err := ctx.ShouldBindJSON(&req); err != nil {

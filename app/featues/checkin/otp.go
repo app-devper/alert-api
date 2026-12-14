@@ -108,11 +108,12 @@ func resolveCheckInTarget(ctx *gin.Context, repository *domain.Repository, req r
 		}
 		return qrToken.ClientId, qrToken.BranchId, tableNo, true
 	}
-	if err := db.ValidateClientID(req.ClientId); err != nil || req.BranchId == "" {
+	branchId := alerting.NormalizeBranchId(req.BranchId)
+	if err := db.ValidateClientID(req.ClientId); err != nil || branchId == "" {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.CK_BAD_REQUEST_001, "clientId and branchId are required")
 		return "", "", "", false
 	}
-	return req.ClientId, req.BranchId, req.TableNo, true
+	return req.ClientId, branchId, req.TableNo, true
 }
 
 func handleResendOtp(ctx *gin.Context, repository *domain.Repository) {

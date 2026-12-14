@@ -83,7 +83,7 @@ func handleResolveQr(ctx *gin.Context, repository *domain.Repository) {
 
 func handleResolveBranch(ctx *gin.Context, repository *domain.Repository) {
 	clientId := ctx.Query("clientId")
-	branchId := ctx.Query("branchId")
+	branchId := alerting.NormalizeBranchId(ctx.Query("branchId"))
 	if err := db.ValidateClientID(clientId); err != nil || branchId == "" {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.CK_BAD_REQUEST_001, "clientId and branchId are required")
 		return

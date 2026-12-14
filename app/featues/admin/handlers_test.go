@@ -101,3 +101,42 @@ func TestAuditAdminUsesTheStaffsClientBranchAndActor(t *testing.T) {
 		t.Fatalf("Audit entry not taken from the Staff: %+v", entry)
 	}
 }
+
+type qrStub struct {
+	repositories.IQrToken
+	created []entities.QrToken
+}
+
+func (s *qrStub) CreateQrToken(qr entities.QrToken) (entities.QrToken, error) {
+	s.created = append(s.created, qr)
+	return qr, nil
+}
+
+func TestCreateQrStoresTheTrimmedBranch(t *testing.T) {
+	qrs := &qrStub{}
+	repo := &domain.Repository{QrToken: qrs, AuditLog: &auditStub{}}
+	w := httptest.NewRecorder()
+
+	handleCreateQr(adminContext(w, `{"branchId":" B1 ","tableNo":"3"}`), repo)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(qrs.created) != 1 || qrs.created[0].BranchId != "B1" {
+		t.Fatalf("expected one QR at Branch %q, got %+v", "B1", qrs.created)
+	}
+}
+
+func TestCreateQrRejectsAWhitespaceBranch(t *testing.T) {
+	qrs := &qrStub{}
+	w := httptest.NewRecorder()
+
+	handleCreateQr(adminContext(w, `{"branchId":"   "}`), &domain.Repository{QrToken: qrs, AuditLog: &auditStub{}})
+
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "AD-400-002") {
+		t.Fatalf("expected 400 AD-400-002, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(qrs.created) != 0 {
+		t.Fatalf("no QR may be created for a blank Branch, got %+v", qrs.created)
+	}
+}

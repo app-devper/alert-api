@@ -3,7 +3,6 @@ package admin
 import (
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"alert/app/core/alerting"
@@ -189,7 +188,7 @@ func handleUpsertPermission(ctx *gin.Context, repository *domain.Repository) {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.AD_BAD_REQUEST_001, err.Error())
 		return
 	}
-	branchId := strings.TrimSpace(req.BranchId)
+	branchId := alerting.NormalizeBranchId(req.BranchId)
 	if branchId == "" {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.AD_BAD_REQUEST_002, "branchId required")
 		return
@@ -233,6 +232,11 @@ func handleCreateQr(ctx *gin.Context, repository *domain.Repository) {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.AD_BAD_REQUEST_001, err.Error())
 		return
 	}
+	branchId := alerting.NormalizeBranchId(req.BranchId)
+	if branchId == "" {
+		errcode.Abort(ctx, http.StatusBadRequest, errcode.AD_BAD_REQUEST_002, "branchId required")
+		return
+	}
 	randomToken, err := alerting.GenerateSessionToken()
 	if err != nil {
 		errcode.Abort(ctx, http.StatusInternalServerError, errcode.AD_INTERNAL_001, err.Error())
@@ -242,7 +246,7 @@ func handleCreateQr(ctx *gin.Context, repository *domain.Repository) {
 	token := alerting.ComposeTenantRef(clientId, randomToken)
 	qrToken, err := repository.QrToken.CreateQrToken(entities.QrToken{
 		ClientId:  clientId,
-		BranchId:  req.BranchId,
+		BranchId:  branchId,
 		TableNo:   req.TableNo,
 		Token:     token,
 		CreatedBy: ctx.GetString("UserId"),

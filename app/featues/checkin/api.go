@@ -67,18 +67,42 @@ func ApplyCheckInAPI(route *gin.RouterGroup, repository *domain.Repository) {
 }
 
 func handleResolveQr(ctx *gin.Context, repository *domain.Repository) {
-	token := ctx.Param("token")
-	clientId, _, err := alerting.SplitTenantRef(token)
-	if err != nil {
-		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
-		return
-	}
-	qrToken, err := repository.QrToken.GetActiveByToken(clientId, token)
-	if err != nil {
-		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
+	qrToken, ok := lookupActiveQr(ctx, repository, ctx.Param("token"))
+	if !ok {
 		return
 	}
 	respondBranchInfo(ctx, repository, qrToken.ClientId, alerting.NormalizeBranchId(qrToken.BranchId), qrToken.TableNo)
+}
+
+// tenantOf is the Client a customer-held token belongs to, when its prefix is a
+// valid clientId.
+func tenantOf(token string) (string, bool) {
+	clientId, _, err := alerting.SplitTenantRef(token)
+	if err != nil || db.ValidateClientID(clientId) != nil {
+		return "", false
+	}
+	return clientId, true
+}
+
+// lookupActiveQr finds the active QR behind a token. An unknown or revoked QR
+// answers 410; a failed lookup answers 500, so an outage is not mistaken for a
+// dead QR.
+func lookupActiveQr(ctx *gin.Context, repository *domain.Repository, token string) (entities.QrToken, bool) {
+	clientId, ok := tenantOf(token)
+	if !ok {
+		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
+		return entities.QrToken{}, false
+	}
+	qrToken, err := repository.QrToken.GetActiveByToken(clientId, token)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
+		return entities.QrToken{}, false
+	}
+	if err != nil {
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
+		return entities.QrToken{}, false
+	}
+	return qrToken, true
 }
 
 func handleResolveBranch(ctx *gin.Context, repository *domain.Repository) {
@@ -94,7 +118,7 @@ func handleResolveBranch(ctx *gin.Context, repository *domain.Repository) {
 func respondBranchInfo(ctx *gin.Context, repository *domain.Repository, clientId string, branchId string, tableNo string) {
 	setting, err := repository.BranchSetting.GetSetting(clientId, branchId)
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	response.Ok(ctx, gin.H{
@@ -115,14 +139,18 @@ func requireCustomerSession(repository *domain.Repository) gin.HandlerFunc {
 			errcode.Abort(ctx, http.StatusUnauthorized, errcode.CK_UNAUTHORIZED_001, "missing session token")
 			return
 		}
-		clientId, _, err := alerting.SplitTenantRef(token)
-		if err != nil {
+		clientId, ok := tenantOf(token)
+		if !ok {
 			errcode.Abort(ctx, http.StatusUnauthorized, errcode.CK_UNAUTHORIZED_001, "invalid session token")
 			return
 		}
 		checkIn, err := repository.CheckIn.GetCheckInBySessionTokenHash(clientId, alerting.HashToken(token))
-		if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
 			errcode.Abort(ctx, http.StatusUnauthorized, errcode.CK_UNAUTHORIZED_001, "invalid session token")
+			return
+		}
+		if err != nil {
+			abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 			return
 		}
 		ctx.Set("CheckIn", checkIn)
@@ -178,7 +206,7 @@ func handleSelfCheckout(ctx *gin.Context, repository *domain.Repository) {
 	err := repository.CheckIn.Checkout(scopeOf(checkIn), checkIn.Id, time.Now(), constant.CheckedOutBySelf)
 	// A second checkout finds no active Check-in; the customer's checkout is idempotent.
 	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	response.Ok(ctx, gin.H{"status": "CHECKED_OUT"})
@@ -196,7 +224,7 @@ func handlePushSubscribe(ctx *gin.Context, repository *domain.Repository) {
 		Keys:     entities.PushKeys{P256dh: req.P256dh, Auth: req.Auth},
 	}
 	if err := repository.CheckIn.SetPushSubscription(scopeOf(checkIn), checkIn.Id, subscription); err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	response.Ok(ctx, gin.H{"push": true})
@@ -205,7 +233,7 @@ func handlePushSubscribe(ctx *gin.Context, repository *domain.Repository) {
 func handlePushUnsubscribe(ctx *gin.Context, repository *domain.Repository) {
 	checkIn := currentCheckIn(ctx)
 	if err := repository.CheckIn.ClearPushSubscription(scopeOf(checkIn), checkIn.Id); err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	response.Ok(ctx, gin.H{"push": false})
@@ -214,7 +242,7 @@ func handlePushUnsubscribe(ctx *gin.Context, repository *domain.Repository) {
 func handleWithdrawConsent(ctx *gin.Context, repository *domain.Repository) {
 	checkIn := currentCheckIn(ctx)
 	if err := repository.CheckIn.DeleteCheckIn(scopeOf(checkIn), checkIn.Id); err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	repository.AuditLog.Record(entities.AuditLog{
@@ -229,6 +257,9 @@ func handleWithdrawConsent(ctx *gin.Context, repository *domain.Repository) {
 
 func parseCheckInRef(ctx *gin.Context) (string, primitive.ObjectID, bool) {
 	clientId, hex, err := alerting.SplitTenantRef(ctx.Param("id"))
+	if err == nil {
+		err = db.ValidateClientID(clientId)
+	}
 	if err != nil {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.CK_BAD_REQUEST_001, "invalid id")
 		return "", primitive.NilObjectID, false

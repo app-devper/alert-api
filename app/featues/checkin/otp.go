@@ -1,6 +1,7 @@
 package checkin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"alert/db"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 const otpPerPhoneLimit = 3
@@ -46,12 +49,12 @@ func handleCreateCheckIn(ctx *gin.Context, repository *domain.Repository) {
 	now := time.Now()
 	sequence, err := repository.Counter.NextSequence(clientId, "CI", now)
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	setting, err := repository.BranchSetting.GetSetting(clientId, branchId)
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 	checkIn, err := repository.CheckIn.CreateCheckIn(entities.CheckIn{
@@ -69,14 +72,14 @@ func handleCreateCheckIn(ctx *gin.Context, repository *domain.Repository) {
 		ExpiresAt:            now.Add(pendingCheckInTtl),
 	})
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
 		return
 	}
 
 	if setting.SkipOtp {
 		sessionToken, expiresAt, activateErr := activateCheckIn(repository, checkIn, setting)
 		if activateErr != nil {
-			errcode.Abort(ctx, http.StatusInternalServerError, errcode.CK_INTERNAL_001, activateErr.Error())
+			abortInternal(ctx, errcode.CK_INTERNAL_001, activateErr)
 			return
 		}
 		response.Ok(ctx, gin.H{
@@ -92,14 +95,8 @@ func handleCreateCheckIn(ctx *gin.Context, repository *domain.Repository) {
 
 func resolveCheckInTarget(ctx *gin.Context, repository *domain.Repository, req request.CreateCheckIn) (string, string, string, bool) {
 	if req.QrToken != "" {
-		clientId, _, err := alerting.SplitTenantRef(req.QrToken)
-		if err != nil {
-			errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
-			return "", "", "", false
-		}
-		qrToken, err := repository.QrToken.GetActiveByToken(clientId, req.QrToken)
-		if err != nil {
-			errcode.Abort(ctx, http.StatusGone, errcode.CK_GONE_001, "QR code is no longer valid")
+		qrToken, ok := lookupActiveQr(ctx, repository, req.QrToken)
+		if !ok {
 			return "", "", "", false
 		}
 		tableNo := req.TableNo
@@ -121,9 +118,8 @@ func handleResendOtp(ctx *gin.Context, repository *domain.Repository) {
 	if !ok {
 		return
 	}
-	checkIn, err := repository.CheckIn.FindCheckInByRef(clientId, id)
-	if err != nil {
-		errcode.Abort(ctx, http.StatusNotFound, errcode.CK_NOT_FOUND_001, "check-in not found")
+	checkIn, ok := findCheckInByRef(ctx, repository, clientId, id)
+	if !ok {
 		return
 	}
 	if checkIn.OtpVerifiedAt != nil {
@@ -139,12 +135,12 @@ func sendOtp(ctx *gin.Context, repository *domain.Repository, checkIn entities.C
 	}
 	otp, err := alerting.GenerateOtp()
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	refCode, err := alerting.GenerateRefCode()
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	expiresAt := time.Now().Add(constant.OtpExpiryMinutes * time.Minute)
@@ -157,11 +153,11 @@ func sendOtp(ctx *gin.Context, repository *domain.Repository, checkIn entities.C
 		ExpiresAt: expiresAt,
 	})
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	if err := repository.OtpSender.SendOtp(repository.ProviderConfigFor(checkIn.ClientId), checkIn.Phone, refCode, otp); err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, "failed to send OTP")
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	response.Ok(ctx, gin.H{
@@ -197,9 +193,8 @@ func handleVerifyOtp(ctx *gin.Context, repository *domain.Repository) {
 		errcode.Abort(ctx, http.StatusBadRequest, errcode.OT_BAD_REQUEST_001, err.Error())
 		return
 	}
-	checkIn, err := repository.CheckIn.FindCheckInByRef(clientId, id)
-	if err != nil {
-		errcode.Abort(ctx, http.StatusNotFound, errcode.CK_NOT_FOUND_001, "check-in not found")
+	checkIn, ok := findCheckInByRef(ctx, repository, clientId, id)
+	if !ok {
 		return
 	}
 	if checkIn.OtpVerifiedAt != nil {
@@ -207,6 +202,10 @@ func handleVerifyOtp(ctx *gin.Context, repository *domain.Repository) {
 		return
 	}
 	otpRequest, err := repository.OtpRequest.GetLatestByCheckInId(checkIn.ClientId, checkIn.Id)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
+		return
+	}
 	if err != nil {
 		errcode.Abort(ctx, http.StatusGone, errcode.OT_GONE_001, "OTP expired, request a new one")
 		return
@@ -232,12 +231,12 @@ func handleVerifyOtp(ctx *gin.Context, repository *domain.Repository) {
 func completeVerification(ctx *gin.Context, repository *domain.Repository, checkIn entities.CheckIn, otpRequest entities.OtpRequest) {
 	setting, err := repository.BranchSetting.GetSetting(checkIn.ClientId, checkIn.BranchId)
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	sessionToken, expiresAt, err := activateCheckIn(repository, checkIn, setting)
 	if err != nil {
-		errcode.Abort(ctx, http.StatusInternalServerError, errcode.OT_INTERNAL_001, err.Error())
+		abortInternal(ctx, errcode.OT_INTERNAL_001, err)
 		return
 	}
 	_ = repository.OtpRequest.MarkVerified(checkIn.ClientId, otpRequest.Id, time.Now())
@@ -260,4 +259,19 @@ func activateCheckIn(repository *domain.Repository, checkIn entities.CheckIn, se
 		return "", time.Time{}, err
 	}
 	return sessionToken, expiresAt, nil
+}
+
+// findCheckInByRef answers 404 only when the Check-in does not exist; a failed
+// lookup answers 500.
+func findCheckInByRef(ctx *gin.Context, repository *domain.Repository, clientId string, id primitive.ObjectID) (entities.CheckIn, bool) {
+	checkIn, err := repository.CheckIn.FindCheckInByRef(clientId, id)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		errcode.Abort(ctx, http.StatusNotFound, errcode.CK_NOT_FOUND_001, "check-in not found")
+		return entities.CheckIn{}, false
+	}
+	if err != nil {
+		abortInternal(ctx, errcode.CK_INTERNAL_001, err)
+		return entities.CheckIn{}, false
+	}
+	return checkIn, true
 }
